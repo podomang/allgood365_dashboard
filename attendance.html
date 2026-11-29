@@ -1236,7 +1236,7 @@ function ExamPrepSwitchPanel({ students, defaultStart, examEvents, onSave, onBac
             await onSave({ courseName: courseName.trim(), days, courseTime: joinTimeRange(timeFrom, timeTo), startDate, endByStudent, migrate });
         } catch (e) {
             console.error(e);
-            setErr("저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+            setErr(e && e.message && e.message.startsWith("이미 같은") ? e.message : "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.");
         } finally {
             setSaving(false);
         }
@@ -1714,6 +1714,13 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
     }, [examSwitch && examSwitch.source, resolvedStudents, selectedDate, statusEvents, leaves, examPrepActiveStudentIds]);
     const refreshCourses = async () => { if (onCoursesChanged) await onCoursesChanged(); };
     const saveExamPrepSwitch = async (p) => {
+        // 같은 학생에게 기간·요일이 겹치는 내신대비가 이미 있으면 중복으로 두 줄이 생기므로 막는다(2026-11-29).
+        const overlaps = examSwitch.students.filter((st) => (studentCourses || []).some((c) => c.studentId === st.id && c.category === "examprep"
+            && (c.days || []).some((d) => p.days.includes(d))
+            && (!c.endDate || c.endDate >= p.startDate) && (!p.endByStudent[st.id] || !c.startDate || c.startDate <= p.endByStudent[st.id])));
+        if (overlaps.length > 0) {
+            throw new Error("이미 같은 기간·요일에 내신대비가 등록된 학생이 있어요: " + overlaps.map((x) => x.name).join(", ") + ". 이 학생은 빼고 다시 전환하거나, 「전환 중 관리」에서 기존 등록을 수정해 주세요.");
+        }
         const rows = examSwitch.students.map((s) => ({ student_id: s.id, course_name: p.courseName, days: p.days, course_time: p.courseTime || null, start_date: p.startDate, end_date: p.endByStudent[s.id] || null, category: "examprep" }));
         const inserted = await createExamPrepCourses(rows);
         let moved = 0, migrateFailed = false;
