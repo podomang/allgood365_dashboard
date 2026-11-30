@@ -299,7 +299,14 @@ function mapStudentRoster(row) {
         clinic: row.clinic !== false, clinicDays: row.clinic_days || [], clinicTime: row.clinic_time || "",
         regularTime: row.regular_time || "", saturdayTime: row.saturday_time || "",
         enrollDate: row.enroll_date || "",
+        // 퇴원 예정일(2026-11-30, 개발_23): 퇴원 처리했지만 퇴원일이 아직 안 지난 학생도 명단 뷰에 포함된다.
+        // 퇴원일 당일까지는 명단에 나오고, 퇴원일 다음날부터는 화면에서 뺀다.
+        pendingWithdrawDate: row.withdraw_date || "",
     };
+}
+// 기준일이 퇴원 예정일을 지났는지(지났으면 그날 명단에서 제외).
+function pastPendingWithdraw(student, dateStr) {
+    return !!(student && student.pendingWithdrawDate && dateStr > student.pendingWithdrawDate);
 }
 
 // 연락처/메모 등 민감 정보가 빠진 뷰. 출석체크(모든 직원)에서 사용.
@@ -1579,7 +1586,7 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
     }, [history]);
     // selectedDate 기준으로 각 학생의 학교/학년/반/시간/클리닉 정보를 그 시점 이력으로 치환한 목록.
     // 아래 명단 필터링·그룹핑·화면 표시가 전부 이 목록을 사용해야 과거 날짜가 정확히 보인다.
-    const resolvedStudents = useMemo(() => students.map((s) => applyHistoryAsOf(s, historyByStudent[s.id], selectedDate)), [students, historyByStudent, selectedDate]);
+    const resolvedStudents = useMemo(() => students.filter((s) => !pastPendingWithdraw(s, selectedDate)).map((s) => applyHistoryAsOf(s, historyByStudent[s.id], selectedDate)), [students, historyByStudent, selectedDate]);
     // 신규생 배지: 등록 60일 이내 학생만 후보로 두고, 선택 날짜 이전 정규수업 출석 횟수를 조회한다.
     const newbieCandidateIds = useMemo(() => {
         const from = addDays(selectedDate, -NEWBIE_WINDOW_DAYS);
@@ -3212,7 +3219,7 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
                 .catch((e) => console.error(e));
         }
     }, [showWithdrawn, withdrawnLoaded]);
-    const studentTabStudents = useMemo(() => showWithdrawn ? [...(students || []), ...withdrawnStudents] : (students || []), [students, withdrawnStudents, showWithdrawn]);
+    const studentTabStudents = useMemo(() => showWithdrawn ? [...(students || []), ...withdrawnStudents.filter((w) => !(students || []).some((s) => s.id === w.id))] : (students || []), [students, withdrawnStudents, showWithdrawn]);
     const days = useMemo(() => daysInMonthList(month), [month]);
     const startDate = days[0] ? days[0].dateStr : todayStr();
     const endDate = days.length ? days[days.length - 1].dateStr : todayStr();
@@ -3244,8 +3251,10 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
     const leaves = useStudentLeaves();
     // 휴원 기간 칸은 출결 집계에서 빼고 💤로만 표시(2026-11-11). 단, 그날 실제 체크 기록이 있으면 기록을 우선한다.
     const statusEvents = useStatusEvents();
+    const pendingWithdrawById = useMemo(() => { const m = {}; (students || []).forEach((s) => { if (s.pendingWithdrawDate) m[s.id] = s; }); return m; }, [students]);
     const leaveCell = (studentId, dateStr, status) => (!status && leaveOnDate(leaves, studentId, dateStr)) ? { scheduled: false, onLeave: true }
-        : (!status && withdrawnGapOn(statusEvents, studentId, dateStr)) ? { scheduled: false } : null;
+        : (!status && withdrawnGapOn(statusEvents, studentId, dateStr)) ? { scheduled: false }
+        : (!status && pastPendingWithdraw(pendingWithdrawById[studentId], dateStr)) ? { scheduled: false } : null;
     const examPrepActiveFor = (studentId, dateStr) => (studentCourses || []).some((c) =>
         c.category === "examprep" && c.studentId === studentId &&
         (!c.startDate || dateStr >= c.startDate) && (!c.endDate || dateStr <= c.endDate));
