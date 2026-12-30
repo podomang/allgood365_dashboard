@@ -33,7 +33,7 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
 // ============================================================
 // [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
 // (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
-// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - 새로고침뿐 아니라 같은 창에서 다른 메뉴에 다녀와도 유지한다. 창을 새로 열면 처음 화면으로 시작.
 // - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
 // - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
 // - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
@@ -42,11 +42,6 @@ const KEEP_VIEW_PREFIX = "keepview:allgoodstudy:";
 function clearKeptView(prefix) {
     try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
 }
-(function () {
-    let type = "navigate";
-    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
-    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
-})();
 supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
 function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
 function useKeptState(name, initial, opts) {

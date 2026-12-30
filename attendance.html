@@ -40,7 +40,7 @@ const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_
 // ============================================================
 // [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
 // (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
-// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - 새로고침뿐 아니라 같은 창에서 다른 메뉴에 다녀와도 유지한다. 창을 새로 열면 처음 화면으로 시작.
 // - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
 // - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
 // - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
@@ -49,11 +49,6 @@ const KEEP_VIEW_PREFIX = "keepview:attendance:";
 function clearKeptView(prefix) {
     try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
 }
-(function () {
-    let type = "navigate";
-    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
-    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
-})();
 supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
 function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
 function useKeptState(name, initial, opts) {
@@ -1402,7 +1397,7 @@ function SubGroupToggle({ value, onChange, accent }) {
         }, SUB_GROUP_LABELS[m])));
 }
 
-function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attSession, setAttSession, attGroupMode, setAttGroupMode, isDirector, goRegisterStudentFromDiagnostic, studentCourses, goToWorkLog, myAssistant, goToClockIn, clockInAlertShown, markClockInAlertShown, onCoursesChanged }) {
+function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attSession, setAttSession, attGroupMode, setAttGroupMode, isDirector, goRegisterStudentFromDiagnostic, studentCourses, goToWorkLog, myAssistant, assistantsLoaded, goToClockIn, clockInAlertShown, markClockInAlertShown, onCoursesChanged }) {
     // 수업계획/보강계획을 "완료"로 표시할 때 기록할 이름(원장 전용 상세 표시에 쓰임).
     const noteAuthorName = isDirector ? "원장" : (myAssistant ? myAssistant.name : "");
     const session = attSession;
@@ -1463,6 +1458,8 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
     useEffect(() => {
         let cancelled = false;
         setCheckingClockIn(true);
+        // 조교명단 로딩 전에 판정하면 이미 출근한 조교에게도 "아직 출근 전이에요" 팝업이 떠서 기다린다.
+        if (!isDirector && !assistantsLoaded) return;
         (async () => {
             const ok = await refreshClockInStatus(selectedDate);
             if (cancelled) return;
@@ -1470,11 +1467,11 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
             setCheckingClockIn(false);
         })();
         return () => { cancelled = true; };
-    }, [selectedDate, isDirector, myAssistant]);
+    }, [selectedDate, isDirector, myAssistant, assistantsLoaded]);
     // 원장(또는 다른 조교)이 출퇴근기록에서 이 조교의 출근 기록을 삭제/수정하면, 화면을 이동하지 않아도
     // 즉시 다시 잠기도록 실시간으로 재확인한다(날짜를 바꿔야만 재확인되던 문제 수정).
     useEffect(() => {
-        if (isDirector) return;
+        if (isDirector || !assistantsLoaded) return;
         const channel = supabaseClient
             .channel(`attn_attendance_clockin_gate_${selectedDate}`)
             .on("postgres_changes", { event: "*", schema: "public", table: "attn_assistant_attendance" }, async () => {
@@ -1483,7 +1480,7 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
             })
             .subscribe();
         return () => { supabaseClient.removeChannel(channel); };
-    }, [selectedDate, isDirector, myAssistant]);
+    }, [selectedDate, isDirector, myAssistant, assistantsLoaded]);
     const blockedByClockIn = !isDirector && !checkingClockIn && !hasClockInForDate && GATED_SESSIONS.includes(session);
     // 세션(로그인) 중 이 알림을 아직 한 번도 보여주지 않았으면, 막힌 상태가 되는 첫 순간 팝업으로 강하게 알림.
     // 이후엔 부모(MainApp)의 clockInAlertShown이 true로 유지되어 다시 뜨지 않고, 화면의 안내 배너로만 인지.
@@ -3935,6 +3932,8 @@ function MainApp({ session }) {
     const [students, setStudents] = useState([]);
     const [studentsLoaded, setStudentsLoaded] = useState(false);
     const [assistants, setAssistants] = useState([]);
+    // 조교명단을 다 불러오기 전에는 "내 계정"을 알 수 없으므로 출근 여부 판정을 미룬다(2026-12-30).
+    const [assistantsLoaded, setAssistantsLoaded] = useState(false);
     // 추가강좌(한 학생이 2강좌 이상 수강할 때, 메인 정규수업과는 별개로 붙이는 강좌 목록) - Attendance(특강 탭)와
     // MonthlyAttendanceReport(특강 서브탭) 양쪽에 그대로 전달한다.
     const [studentCourses, setStudentCourses] = useState([]);
@@ -3965,7 +3964,7 @@ function MainApp({ session }) {
         }
     };
     useEffect(() => { reloadStudents().then(() => setStudentsLoaded(true)); }, []);
-    useEffect(() => { reloadAssistants(); }, []);
+    useEffect(() => { reloadAssistants().then(() => setAssistantsLoaded(true)); }, []);
     useEffect(() => { reloadStudentCourses(); }, []);
     // realtime: 다른 사람이 추가강좌를 등록/수정/삭제하면 자동 반영
     useEffect(() => {
@@ -4022,7 +4021,7 @@ function MainApp({ session }) {
                 students: students, selectedDate: selectedDate, setSelectedDate: setSelectedDate, authorEmail: session.user.email,
                 attSession: attSession, setAttSession: setAttSession, attGroupMode: attGroupMode, setAttGroupMode: setAttGroupMode, onCoursesChanged: reloadStudentCourses,
                 isDirector: isDirector, goRegisterStudentFromDiagnostic: goRegisterStudentFromDiagnostic, studentCourses: studentCourses, goToWorkLog: goToWorkLog,
-                myAssistant: myAssistant, goToClockIn: goToClockIn, clockInAlertShown: clockInAlertShown, markClockInAlertShown: () => setClockInAlertShown(true),
+                myAssistant: myAssistant, assistantsLoaded: assistantsLoaded, goToClockIn: goToClockIn, clockInAlertShown: clockInAlertShown, markClockInAlertShown: () => setClockInAlertShown(true),
             }),
             pageTab === "monthlyReport" && isDirector && React.createElement(MonthlyAttendanceReport, { students: students, studentCourses: studentCourses })
         );
