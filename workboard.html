@@ -28,6 +28,45 @@ const { useState, useEffect, useMemo, useRef } = React;
 const SUPABASE_URL = "https://rooajvvwnvscfgvfhwkz.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvb2FqdnZ3bnZzY2ZndmZod2t6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5NDcxMjksImV4cCI6MjA5OTUyMzEyOX0.JEeltcsp-MIyTdhFeQfT5htQ2fFhR9q7oNMiyIrS8TM";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// ============================================================
+// [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
+// (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
+// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
+// - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
+// - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
+// ============================================================
+const KEEP_VIEW_PREFIX = "keepview:workboard:";
+function clearKeptView(prefix) {
+    try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
+}
+(function () {
+    let type = "navigate";
+    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
+    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
+})();
+supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
+function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+function useKeptState(name, initial, opts) {
+    const o = opts || {};
+    const key = KEEP_VIEW_PREFIX + name;
+    const [value, setValue] = React.useState(() => {
+        if (o.override !== undefined && o.override !== null) return o.override;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key));
+            if (saved && (!o.daily || saved.day === keptViewDay())) {
+                if (!o.isDate) return saved.v;
+                const d = new Date(saved.v);
+                if (!isNaN(d.getTime())) return d;
+            }
+        } catch (e) {}
+        return typeof initial === "function" ? initial() : initial;
+    });
+    React.useEffect(() => {
+        try { sessionStorage.setItem(key, JSON.stringify({ v: value, day: keptViewDay() })); } catch (e) {}
+    }, [key, value]);
+    return [value, setValue];
+}
 // ---------- design tokens ----------
 const NAVY = "#1a2b6b";
 const NAVY_SOFT = "#eaecf9";
@@ -1461,7 +1500,7 @@ const ASSISTANT_SUBTABS_STAFF = [
 ];
 function AssistantManagement({ isDirector, assistants, reloadAssistants, myAssistant, myEmail, students, focusWorkLog, onFocusWorkLogConsumed, focusSubTab }) {
     const subtabs = isDirector ? ASSISTANT_SUBTABS_DIRECTOR : ASSISTANT_SUBTABS_STAFF;
-    const [subTab, setSubTab] = useState(subtabs[0].key);
+    const [subTab, setSubTab] = useKeptState("staffTab", subtabs[0].key);
     useEffect(() => { if (!subtabs.find((t) => t.key === subTab)) setSubTab(subtabs[0].key); }, [isDirector]);
     // 출석체크에서 학생 이름을 눌러서 넘어온 경우, 근무일지 탭으로 자동 전환.
     useEffect(() => { if (focusWorkLog) setSubTab("worklog"); }, [focusWorkLog && focusWorkLog.token]);
@@ -1649,12 +1688,12 @@ function WorkScheduleManager({ isDirector, assistants, myAssistant, goToAssistan
     const [loading, setLoading] = useState(true);
     const [form, setForm] = useState(emptyScheduleForm());
     const [saving, setSaving] = useState(false);
-    const [viewMode, setViewMode] = useState(isDirector ? "assistant" : "list"); // "assistant" | "time" | "list" | "calendar"
+    const [viewMode, setViewMode] = useKeptState("scheduleView", isDirector ? "assistant" : "list"); // "assistant" | "time" | "list" | "calendar"
     // 근무 변동사항(캘린더): 학원휴무 자동취소 / 개인 결근(취소선) / 추가근무
-    const [calMonth, setCalMonth] = useState(new Date());
+    const [calMonth, setCalMonth] = useKeptState("scheduleMonth", () => new Date(), { daily: true, isDate: true });
     const [exceptions, setExceptions] = useState([]);
     const [academicEvents, setAcademicEvents] = useState([]);
-    const [selectedCalDate, setSelectedCalDate] = useState(todayStr());
+    const [selectedCalDate, setSelectedCalDate] = useKeptState("scheduleDate", todayStr, { daily: true });
     const [extraForm, setExtraForm] = useState({ assistantId: "", start: "", end: "", note: "" });
     const [savingExtra, setSavingExtra] = useState(false);
     const [cancelNoteDraft, setCancelNoteDraft] = useState({});
@@ -2547,7 +2586,7 @@ function WorkLogManager({ isDirector, myAssistant, myEmail, students, focusWorkL
     // 입력창(지도내용/전달사항)이 그 자리에서 펼쳐진다. expandedKey로 지금 펼쳐진 항목 하나만 추적.
     // 출석체크 화면에서 학생 이름을 눌러 넘어온 경우(focusWorkLog), 이 컴포넌트는 그때 새로 마운트되므로
     // 초기값을 그 날짜/학생으로 바로 세팅해서 별도 화면 이동 없이 입력창이 펼쳐진 채로 시작하게 한다.
-    const [writeDate, setWriteDate] = useState(() => (focusWorkLog && focusWorkLog.date) || todayStr());
+    const [writeDate, setWriteDate] = useKeptState("logWriteDate", todayStr, { daily: true, override: focusWorkLog && focusWorkLog.date });
     const [presentIds, setPresentIds] = useState(new Set());
     const [loadingPresent, setLoadingPresent] = useState(false);
     const [todayEntries, setTodayEntries] = useState([]); // 이 날짜에 "내"가 이미 작성한 일지들
@@ -2562,15 +2601,12 @@ function WorkLogManager({ isDirector, myAssistant, myEmail, students, focusWorkL
     // "작성자별"은 원장님이 조교별 근무일지 작성 현황을 감독하는 용도라 조교 계정에는 아예 안 보여준다
     // (아래 VIEW_MODE_TABS에서 원장 전용으로 필터링). 조교 계정의 기본 진입 화면은 "학생별"로 시작 —
     // "이 학생 이력이 뭐였지?"를 바로 확인하는 게 조교의 실제 니즈에 더 가깝다는 원장님 판단(2026-07-25 확정).
-    const [viewMode, setViewMode] = useState(() => (focusWorkLog && focusWorkLog.mode === "view") ? "student" : (isDirector ? "author" : "student"));
-    const [logDate, setLogDate] = useState(todayStr());
-    const [studentViewId, setStudentViewId] = useState(() => (focusWorkLog && focusWorkLog.mode === "view" && focusWorkLog.studentId) || null);
-    const [studentQuery, setStudentQuery] = useState(() => {
-        if (focusWorkLog && focusWorkLog.mode === "view" && focusWorkLog.studentId) {
-            const s = (students || []).find((x) => x.id === focusWorkLog.studentId);
-            return s ? s.name : "";
-        }
-        return "";
+    const [viewMode, setViewMode] = useKeptState("logView", isDirector ? "author" : "student", { override: focusWorkLog && focusWorkLog.mode === "view" ? "student" : null });
+    const [logDate, setLogDate] = useKeptState("logDate", todayStr, { daily: true });
+    const [studentViewId, setStudentViewId] = useKeptState("logStudent", null, { override: focusWorkLog && focusWorkLog.mode === "view" ? focusWorkLog.studentId : null });
+    const [studentQuery, setStudentQuery] = useKeptState("logStudentQuery", "", {
+        override: focusWorkLog && focusWorkLog.mode === "view" && focusWorkLog.studentId
+            ? (((students || []).find((x) => x.id === focusWorkLog.studentId) || {}).name || "") : null,
     });
     // "작성자별" 보기의 조교 이름 그룹 + 그 안의 월별 소그룹은 처음엔 전부 접힌 상태로 시작한다(원장이
     // 조교가 많아질수록 한 화면에 다 펼쳐지면 스크롤이 너무 길어지는 것을 막기 위함). 눌러야 펼쳐짐.
@@ -3679,8 +3715,8 @@ function MainApp({ session }) {
     const [students, setStudents] = useState([]);
     const [studentsLoaded, setStudentsLoaded] = useState(false);
     const [assistants, setAssistants] = useState([]);
-    const [month, setMonth] = useState(new Date());
-    const [selectedDate, setSelectedDate] = useState(todayStr());
+    const [month, setMonth] = useKeptState("calendarMonth", () => new Date(), { daily: true, isDate: true });
+    const [selectedDate, setSelectedDate] = useKeptState("calendarDate", todayStr, { daily: true });
     // 출석체크에서 학생 이름을 눌러서(근무일지) 또는 "출근 기록 없음" 안내에서(출퇴근기록) 넘어올 때
     // 채워지는 다리 역할 상태 - AssistantManagement에 그대로 전달된다.
     const [focusWorkLog, setFocusWorkLog] = useState(null); // { studentId, date, mode, token } | null

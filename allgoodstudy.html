@@ -30,6 +30,45 @@ const h = React.createElement;
 const SUPABASE_URL = "https://rooajvvwnvscfgvfhwkz.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvb2FqdnZ3bnZzY2ZndmZod2t6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5NDcxMjksImV4cCI6MjA5OTUyMzEyOX0.JEeltcsp-MIyTdhFeQfT5htQ2fFhR9q7oNMiyIrS8TM";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// ============================================================
+// [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
+// (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
+// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
+// - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
+// - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
+// ============================================================
+const KEEP_VIEW_PREFIX = "keepview:allgoodstudy:";
+function clearKeptView(prefix) {
+    try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
+}
+(function () {
+    let type = "navigate";
+    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
+    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
+})();
+supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
+function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+function useKeptState(name, initial, opts) {
+    const o = opts || {};
+    const key = KEEP_VIEW_PREFIX + name;
+    const [value, setValue] = React.useState(() => {
+        if (o.override !== undefined && o.override !== null) return o.override;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key));
+            if (saved && (!o.daily || saved.day === keptViewDay())) {
+                if (!o.isDate) return saved.v;
+                const d = new Date(saved.v);
+                if (!isNaN(d.getTime())) return d;
+            }
+        } catch (e) {}
+        return typeof initial === "function" ? initial() : initial;
+    });
+    React.useEffect(() => {
+        try { sessionStorage.setItem(key, JSON.stringify({ v: value, day: keptViewDay() })); } catch (e) {}
+    }, [key, value]);
+    return [value, setValue];
+}
 
 // ---------- design tokens (attendance.html과 동일한 팔레트를 공유) ----------
 const NAVY = "#1a2b6b";
@@ -778,8 +817,8 @@ function StudentCardProgressRow({ row, isDirector, onUpdateUnit, onRemove }) {
 // 학생별 보기
 // ============================================================
 function StudentListView({ students, textbooks, progress, isDirector, actions }) {
-  const [q, setQ] = useState("");
-  const [groupMode, setGroupMode] = useState("none");
+  const [q, setQ] = useKeptState("bookStudentSearch", "");
+  const [groupMode, setGroupMode] = useKeptState("bookStudentGroup", "none");
   const [assigningFor, setAssigningFor] = useState(null);
 
   const filtered = useMemo(() => {
@@ -850,7 +889,7 @@ function TextbookDashboard({ session, role }) {
   const [students, setStudents] = useState([]);
   const [textbooks, setTextbooks] = useState([]);
   const [progress, setProgress] = useState([]);
-  const [viewMode, setViewMode] = useState("byBook");
+  const [viewMode, setViewMode] = useKeptState("bookView", "byBook");
   const [loaded, setLoaded] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -1191,8 +1230,8 @@ function AssignGroupSection({ group, collapsed, onToggleCollapsed, renderRow }) 
 }
 
 function AssignRosterView({ students, textbooks, progress, assignments, onAssign, onCancelAssign }) {
-  const [groupMode, setGroupMode] = useState("none");
-  const [q, setQ] = useState("");
+  const [groupMode, setGroupMode] = useKeptState("assignGroup", "none");
+  const [q, setQ] = useKeptState("assignSearch", "");
   const [collapsedGroups, setCollapsedGroups] = useState({});
   const [busyIds, setBusyIds] = useState({});
   const [template, setTemplate] = useState(() => ({
@@ -1719,9 +1758,9 @@ function AssignmentQuickCreateV2({ textbookOptions, onCreate }) {
 
 function ClassLogDashboardV2({ session, isDirector }) {
   const today = new Date().toISOString().slice(0, 10);
-  const [selectedDate, setSelectedDate] = useState(() => today);
-  const [activeSession, setActiveSession] = useState("regular");
-  const [groupMode, setGroupMode] = useState("none");
+  const [selectedDate, setSelectedDate] = useKeptState("logDate", today, { daily: true });
+  const [activeSession, setActiveSession] = useKeptState("logSession", "regular");
+  const [groupMode, setGroupMode] = useKeptState("logGroup", "none");
   const [students, setStudents] = useState([]);
   const [extraRows, setExtraRows] = useState([]);
   const [classLogs, setClassLogs] = useState([]);
@@ -1732,8 +1771,8 @@ function ClassLogDashboardV2({ session, isDirector }) {
   const [courses, setCourses] = useState([]);
   const [courseAttendance, setCourseAttendance] = useState([]);
   const [textbookProgress, setTextbookProgress] = useState([]);
-  const [selectedStudentId, setSelectedStudentId] = useState(null);
-  const [selectedCourseId, setSelectedCourseId] = useState(null);
+  const [selectedStudentId, setSelectedStudentId] = useKeptState("logStudent", null);
+  const [selectedCourseId, setSelectedCourseId] = useKeptState("logCourse", null);
 
   // 원장님 전용: 실제 조교 계정이 아직 이 파일에 못 들어오니, 로그인은 원장님으로 한 채 "조교라면
   // 어떻게 보일지"를 미리 확인해보는 토글. 실제 조교 로그인 시에는 이 토글 없이 isDirector가 그대로 false.
@@ -1860,16 +1899,16 @@ function ClassLogDashboardV2({ session, isDirector }) {
   const courseEntries = useMemo(() => courseGroups.flatMap((g) => g.items), [courseGroups]);
 
   useEffect(() => {
-    if (activeSession === "course") return;
+    if (!loaded || activeSession === "course") return;
     if (roster.length === 0) { setSelectedStudentId(null); return; }
     if (!roster.some((s) => s.id === selectedStudentId)) setSelectedStudentId(roster[0].id);
-  }, [roster, selectedStudentId, activeSession]);
+  }, [loaded, roster, selectedStudentId, activeSession]);
 
   useEffect(() => {
-    if (activeSession !== "course") return;
+    if (!loaded || activeSession !== "course") return;
     if (courseEntries.length === 0) { setSelectedCourseId(null); return; }
     if (!courseEntries.some((e) => e.enrollmentId === selectedCourseId)) setSelectedCourseId(courseEntries[0].enrollmentId);
-  }, [activeSession, courseEntries, selectedCourseId]);
+  }, [loaded, activeSession, courseEntries, selectedCourseId]);
 
   const selectedStudent = roster.find((s) => s.id === selectedStudentId) || null;
   const selectedCourseEntry = courseEntries.find((e) => e.enrollmentId === selectedCourseId) || null;

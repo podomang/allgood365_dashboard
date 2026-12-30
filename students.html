@@ -29,6 +29,45 @@ const h = React.createElement;
 const SUPABASE_URL = "https://rooajvvwnvscfgvfhwkz.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvb2FqdnZ3bnZzY2ZndmZod2t6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5NDcxMjksImV4cCI6MjA5OTUyMzEyOX0.JEeltcsp-MIyTdhFeQfT5htQ2fFhR9q7oNMiyIrS8TM";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// ============================================================
+// [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
+// (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
+// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
+// - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
+// - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
+// ============================================================
+const KEEP_VIEW_PREFIX = "keepview:students:";
+function clearKeptView(prefix) {
+    try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
+}
+(function () {
+    let type = "navigate";
+    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
+    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
+})();
+supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
+function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+function useKeptState(name, initial, opts) {
+    const o = opts || {};
+    const key = KEEP_VIEW_PREFIX + name;
+    const [value, setValue] = React.useState(() => {
+        if (o.override !== undefined && o.override !== null) return o.override;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key));
+            if (saved && (!o.daily || saved.day === keptViewDay())) {
+                if (!o.isDate) return saved.v;
+                const d = new Date(saved.v);
+                if (!isNaN(d.getTime())) return d;
+            }
+        } catch (e) {}
+        return typeof initial === "function" ? initial() : initial;
+    });
+    React.useEffect(() => {
+        try { sessionStorage.setItem(key, JSON.stringify({ v: value, day: keptViewDay() })); } catch (e) {}
+    }, [key, value]);
+    return [value, setValue];
+}
 
 // ============================================================
 // 디자인 토큰 (attendance.html / index.html / allgoodstudy.html과 동일. PURPLE(_SOFT)는
@@ -673,8 +712,8 @@ function StudentManager({ onChanged, prefill, onPrefillConsumed, studentCourses,
             alert("체크 처리 중 오류: " + e.message);
         }
     };
-    const [groupMode, setGroupMode] = useState("none"); // none | grade | school | class | day
-    const [searchQuery, setSearchQuery] = useState("");
+    const [groupMode, setGroupMode] = useKeptState("group", "none"); // none | grade | school | class | day
+    const [searchQuery, setSearchQuery] = useKeptState("search", "");
     const [collapsedGroups, setCollapsedGroups] = useState({});
     // 퇴원생은 모든 보기 모드 하단에 별도 그룹으로 표시하고, 기본은 접어둔다(재원 학생 목록이 우선 보이도록).
     const [withdrawnCollapsed, setWithdrawnCollapsed] = useState(true);

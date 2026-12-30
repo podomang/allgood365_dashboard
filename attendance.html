@@ -37,6 +37,45 @@ const { useState, useEffect, useMemo, useRef } = React;
 const SUPABASE_URL = "https://rooajvvwnvscfgvfhwkz.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvb2FqdnZ3bnZzY2ZndmZod2t6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODM5NDcxMjksImV4cCI6MjA5OTUyMzEyOX0.JEeltcsp-MIyTdhFeQfT5htQ2fFhR9q7oNMiyIrS8TM";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// ============================================================
+// [2026-12-30] 새로고침해도 보던 화면 유지 - 탭/날짜/보기 방식을 sessionStorage(이 브라우저 창 안에서만)에 기억한다.
+// (attendance/workboard/students/allgoodstudy/operations 공통 코드 - 한 곳을 고치면 나머지도 똑같이 맞춰줄 것)
+// - 새로고침(또는 뒤로가기)일 때만 되살린다. 메뉴로 새로 들어오거나 창을 새로 열면 지우고 처음 화면으로 시작.
+// - daily: 날짜 값은 고른 당일에만 유효. 다음 날에는 기본값(오늘)으로 - 어제 출석부에 잘못 체크하는 것 방지.
+// - override: 다른 화면에서 특정 학생/날짜를 지정해 넘어온 경우 기억한 값보다 우선.
+// - 로그아웃하면 지운다(공용 컴퓨터에서 다음 사람에게 이어지지 않도록).
+// ============================================================
+const KEEP_VIEW_PREFIX = "keepview:attendance:";
+function clearKeptView(prefix) {
+    try { Object.keys(sessionStorage).filter((k) => k.startsWith(prefix)).forEach((k) => sessionStorage.removeItem(k)); } catch (e) {}
+}
+(function () {
+    let type = "navigate";
+    try { type = performance.getEntriesByType("navigation")[0].type; } catch (e) {}
+    if (type !== "reload" && type !== "back_forward") clearKeptView(KEEP_VIEW_PREFIX);
+})();
+supabaseClient.auth.onAuthStateChange((event) => { if (event === "SIGNED_OUT") clearKeptView("keepview:"); });
+function keptViewDay() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+function useKeptState(name, initial, opts) {
+    const o = opts || {};
+    const key = KEEP_VIEW_PREFIX + name;
+    const [value, setValue] = React.useState(() => {
+        if (o.override !== undefined && o.override !== null) return o.override;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(key));
+            if (saved && (!o.daily || saved.day === keptViewDay())) {
+                if (!o.isDate) return saved.v;
+                const d = new Date(saved.v);
+                if (!isNaN(d.getTime())) return d;
+            }
+        } catch (e) {}
+        return typeof initial === "function" ? initial() : initial;
+    });
+    React.useEffect(() => {
+        try { sessionStorage.setItem(key, JSON.stringify({ v: value, day: keptViewDay() })); } catch (e) {}
+    }, [key, value]);
+    return [value, setValue];
+}
 // ---------- design tokens ----------
 const NAVY = "#1a2b6b";
 const NAVY_SOFT = "#eaecf9";
@@ -3190,8 +3229,8 @@ function ReportLegend() {
     );
 }
 function MonthlyAttendanceReport({ students, studentCourses }) {
-    const [month, setMonth] = useState(() => new Date());
-    const [subTab, setSubTab] = useState("regular");
+    const [month, setMonth] = useKeptState("reportMonth", () => new Date(), { daily: true, isDate: true });
+    const [subTab, setSubTab] = useKeptState("reportTab", "regular");
     const [history, setHistory] = useState([]);
     const [attByDate, setAttByDate] = useState({});
     const [checkedAtByDate, setCheckedAtByDate] = useState({});
@@ -3199,8 +3238,8 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
     const [courseAttByDate, setCourseAttByDate] = useState({});
     const [courseCheckedAtByDate, setCourseCheckedAtByDate] = useState({});
     const [loading, setLoading] = useState(true);
-    const [studentSort, setStudentSort] = useState("rate");
-    const [expandedStudentId, setExpandedStudentId] = useState(null);
+    const [studentSort, setStudentSort] = useKeptState("reportSort", "rate");
+    const [expandedStudentId, setExpandedStudentId] = useKeptState("reportStudent", null);
     // "학생별" 탭 전용 - 퇴원생 포함 토글(2026-08-25 추가). 정규수업/클리닉/보강/특강 그리드(다른
     // 서브탭)는 재원생 명단(students prop)을 그대로 쓰고, 이 토글은 studentRows 계산에만 영향을 준다.
     const [showWithdrawn, setShowWithdrawn] = useState(false);
@@ -3899,8 +3938,8 @@ function MainApp({ session }) {
     // 추가강좌(한 학생이 2강좌 이상 수강할 때, 메인 정규수업과는 별개로 붙이는 강좌 목록) - Attendance(특강 탭)와
     // MonthlyAttendanceReport(특강 서브탭) 양쪽에 그대로 전달한다.
     const [studentCourses, setStudentCourses] = useState([]);
-    const [selectedDate, setSelectedDate] = useState(todayStr());
-    const [attSession, setAttSession] = useState("regular");
+    const [selectedDate, setSelectedDate] = useKeptState("date", todayStr, { daily: true });
+    const [attSession, setAttSession] = useKeptState("session", "regular");
     const [attGroupMode, setAttGroupMode] = useState("time");
     // 로그인 세션 동안(=이 화면을 새로고침하기 전까지) 출근 안내 팝업은 딱 한 번만 뜨도록 하는 플래그.
     const [clockInAlertShown, setClockInAlertShown] = useState(false);
