@@ -301,6 +301,152 @@ async function downloadPayrollExcel(ym, summary, days) {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
+// ---------------- 급여명세서 (조교별 인쇄·이미지) ----------------
+// [2027-01-01] 조교 한 명의 명세서를 캔버스에 그려 이미지(PNG)로 만들고, 그 이미지를 미리보기·인쇄·저장·공유에 똑같이 쓴다.
+// 그래서 기기나 브라우저가 달라도 모양이 같다. 금액은 payroll_month / payroll_days 결과를 그대로 쓰고 여기서 다시 계산하지 않는다.
+// 한 장에는 그 조교의 내용만 들어간다(다른 조교 급여가 섞이지 않도록).
+const SLIP_FONT = "'Pretendard','Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR','Noto Sans CJK KR',sans-serif";
+function loadImage(src) {
+    return new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = reject; im.src = src; });
+}
+async function drawPayslip(ym, s, myDays) {
+    const logo = await loadImage(LOGO_HORIZONTAL);
+    const W = 720, M = 40, R = W - M, ROW = 32, SCALE = 3;
+    const issues = myDays.filter((d) => d.issue);
+    const tableTop = 372;
+    const tableEnd = tableTop + ROW * (myDays.length + 2);
+    const H = tableEnd + 24 + issues.length * 20 + 62;
+    const cv = document.createElement("canvas");
+    cv.width = W * SCALE; cv.height = H * SCALE;
+    const g = cv.getContext("2d");
+    g.scale(SCALE, SCALE);
+    g.textBaseline = "middle";
+    const rect = (x, y, w, ht, color) => { g.fillStyle = color; g.fillRect(x, y, w, ht); };
+    const text = (t, x, y, size, weight, color, align) => {
+        g.font = `${weight} ${size}px ${SLIP_FONT}`; g.fillStyle = color; g.textAlign = align || "left"; g.fillText(t, x, y);
+    };
+    rect(0, 0, W, H, "#fff");
+    // 머리글
+    const lh = 36; g.drawImage(logo, M, 34, lh * logo.width / logo.height, lh);
+    text("급여명세서", R, 43, 25, 800, NAVY, "right");
+    text(`${ym.y}년 ${ym.m}월 근무분`, R, 69, 13, 500, SUBINK, "right");
+    // 이름 + 실지급액
+    rect(M, 98, R - M, 72, NAVY);
+    text(`조교 ${s.name}`, M + 22, 134, 21, 800, "#fff");
+    text("실지급액", R - 22, 118, 12, 500, "#cdd4f2", "right");
+    text(won(s.pay_amount), R - 22, 144, 26, 800, "#fff", "right");
+    // 정산 내역 (왼쪽: 근무 / 오른쪽: 금액)
+    const rate = s.hourly_rates ? s.hourly_rates.split(", ").map((x) => Number(x).toLocaleString("ko-KR")).join(" / ") + "원" : "미등록";
+    const ded = [...new Set(myDays.filter((d) => d.deduction_rate != null).map((d) => (Number(d.deduction_rate) * 100).toFixed(1)))].join(" / ");
+    const mid = W / 2;
+    const left = [["근무일수", s.work_days + "일"], ["총 근무시간", hm(s.work_minutes)], ["시급", rate]];
+    const right = [["급여", won(s.gross_amount)], [`공제 (${ded}%)`, "-" + won(Number(s.gross_amount) - Number(s.after_deduction))], ["공제 후 금액", won(s.after_deduction)]];
+    [[left, M, mid - 10], [right, mid + 10, R]].forEach(([rows, x1, x2]) => rows.forEach(([l, v], i) => {
+        const y = 186 + i * 38;
+        text(l, x1 + 6, y + 19, 14, 500, SUBINK);
+        text(v, x2 - 6, y + 19, 15, 700, INK, "right");
+        rect(x1, y + 37.5, x2 - x1, 1, LINE);
+    }));
+    text("실지급액은 공제 후 금액을 100원 단위로 올린 금액입니다.", R, 316, 12, 400, SUBINK, "right");
+    // 일별 근무 내역
+    text("근무 내역", M, 350, 15, 800, INK);
+    const cols = [M + 95, M + 330, R - 90]; // 가운데 정렬 기준
+    rect(M, tableTop, R - M, ROW, NAVY_SOFT);
+    ["날짜", "출근 ~ 퇴근", "근무시간"].forEach((t, k) => text(t, cols[k], tableTop + ROW / 2, 13, 700, NAVY, "center"));
+    myDays.forEach((d, i) => {
+        const y = tableTop + ROW * (i + 1);
+        [`${slashDate(d.work_date)} (${korDayOf(d.work_date)})`, `${d.check_in_time || "-"} ~ ${d.check_out_time || "-"}`, hm(d.minutes) + (d.issue ? " *" : "")]
+            .forEach((t, k) => text(t, cols[k], y + ROW / 2, 14, 400, INK, "center"));
+        rect(M, y + ROW - 0.5, R - M, 1, LINE);
+    });
+    const ty = tableTop + ROW * (myDays.length + 1);
+    rect(M, ty, R - M, ROW, PAPER);
+    text("합계", cols[0], ty + ROW / 2, 14, 800, INK, "center");
+    text(s.work_days + "일", cols[1], ty + ROW / 2, 14, 800, INK, "center");
+    text(hm(s.work_minutes), cols[2], ty + ROW / 2, 14, 800, INK, "center");
+    issues.forEach((d, i) => text(`* ${slashDate(d.work_date)}: ${d.issue}`, M, tableEnd + 20 + i * 20, 12, 400, SUBINK));
+    text("올곧수학 더센텀", mid, H - 36, 14, 700, INK, "center");
+
+    const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+    if (!blob) throw new Error("이미지를 만들지 못했어요");
+    const fileName = `급여명세서 ${ym.y}년 ${ym.m}월 ${s.name}.png`;
+    return { id: s.assistant_id, name: s.name, url: URL.createObjectURL(blob), file: new File([blob], fileName, { type: "image/png" }) };
+}
+
+const SLIP_PRINT_CSS = `
+#payslip-print { display: none; }
+@media print {
+  @page { size: A4 portrait; margin: 12mm; }
+  body { background: #fff !important; }
+  body > *:not(#payslip-print) { display: none !important; }
+  #payslip-print { display: block; }
+  #payslip-print img { display: block; margin: 0 auto; max-width: 100%; max-height: 270mm; break-inside: avoid; }
+  #payslip-print img + img { break-before: page; }
+}`;
+
+function PayslipModal({ ym, summary, days, warning, initialId, onClose }) {
+    const [slips, setSlips] = useState(null);
+    const [error, setError] = useState("");
+    const [curId, setCurId] = useState(initialId || summary[0].assistant_id);
+    const [printAll, setPrintAll] = useState(false);
+    useEffect(() => {
+        let alive = true, made = [];
+        const release = () => made.forEach((x) => URL.revokeObjectURL(x.url));
+        (async () => {
+            try {
+                for (const s of summary) made.push(await drawPayslip(ym, s, days.filter((d) => d.assistant_id === s.assistant_id)));
+                if (alive) setSlips(made); else release();
+            } catch (e) { console.error(e); if (alive) setError("명세서를 만들지 못했어요. 새로고침 후 다시 시도해 주세요."); }
+        })();
+        const onKey = (e) => { if (e.key === "Escape") onClose(); };
+        window.addEventListener("keydown", onKey);
+        const overflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
+        return () => { alive = false; release(); window.removeEventListener("keydown", onKey); document.body.style.overflow = overflow; };
+    }, []);
+    const cur = slips && slips.find((x) => x.id === curId);
+    const canShare = !!(cur && navigator.canShare && navigator.canShare({ files: [cur.file] }));
+    // 인쇄할 장수를 먼저 화면에 반영(flushSync)한 뒤 바로 인쇄창을 연다. 이미지는 이미 다 만들어져 있다.
+    const print = (all) => { ReactDOM.flushSync(() => setPrintAll(all)); window.print(); };
+    const save = () => {
+        const a = document.createElement("a");
+        a.href = cur.url; a.download = cur.file.name;
+        document.body.appendChild(a); a.click(); a.remove();
+    };
+    const share = async () => {
+        try { await navigator.share({ files: [cur.file] }); }
+        catch (e) { if (e.name !== "AbortError") { console.error(e); alert("공유하지 못했어요. '이미지 저장'을 이용해 주세요."); } }
+    };
+    const btn = (label, onClick, primary) => h("button", {
+        type: "button", disabled: !cur, onClick, className: "px-4 py-2.5 rounded-lg text-sm font-bold flex-1 whitespace-nowrap",
+        style: { background: primary ? NAVY : "#fff", color: primary ? "#fff" : INK, border: `1px solid ${primary ? NAVY : LINE}`, opacity: cur ? 1 : 0.5 },
+    }, label);
+    return ReactDOM.createPortal(h(React.Fragment, null,
+        h("style", null, SLIP_PRINT_CSS),
+        h("div", { onClick: onClose, className: "fixed inset-0 z-50 flex items-center justify-center p-3", style: { background: "rgba(17,24,39,.5)" } },
+            h("div", { role: "dialog", "aria-modal": true, "aria-label": "급여명세서", onClick: (e) => e.stopPropagation(), className: "w-full rounded-2xl flex flex-col", style: { background: "#fff", color: INK, maxWidth: 620, maxHeight: "94vh" } },
+                h("div", { className: "flex items-center justify-between px-4 pt-4 pb-3" },
+                    h("div", { style: { fontSize: 16, fontWeight: 800 } }, `${ym.y}년 ${ym.m}월 급여명세서`),
+                    h("button", { type: "button", onClick: onClose, "aria-label": "닫기", style: { width: 36, height: 36, fontSize: 18, color: SUBINK } }, "✕")),
+                h("div", { className: "flex shrink-0 gap-2 px-4 pb-3 overflow-x-auto" }, summary.map((s) => {
+                    const on = s.assistant_id === curId;
+                    return h("button", { key: s.assistant_id, type: "button", onClick: () => setCurId(s.assistant_id), className: "px-3.5 py-1.5 rounded-full text-sm font-bold whitespace-nowrap", style: { background: on ? NAVY : "#fff", color: on ? "#fff" : SUBINK, border: `1px solid ${on ? NAVY : LINE}` } }, s.name);
+                })),
+                warning && h("div", { className: "mx-4 mb-3 shrink-0 rounded-lg px-3 py-2", style: { background: AMBER_SOFT, color: AMBER, fontSize: 12.5, fontWeight: 600 } }, warning),
+                h("div", { className: "px-4 py-3 overflow-y-auto", style: { background: PAPER, flex: "1 1 auto", minHeight: 0 } },
+                    error ? h("div", { className: "p-8 text-center text-sm", style: { color: RED } }, error)
+                    : cur ? h("img", { src: cur.url, alt: `${cur.name} ${ym.m}월 급여명세서`, style: { width: "100%", display: "block", border: `1px solid ${LINE}` } })
+                    : h("div", { className: "p-10 text-center text-sm", style: { color: SUBINK } }, "명세서 만드는 중...")),
+                h("div", { className: "flex shrink-0 gap-2 flex-wrap p-4" },
+                    canShare && btn("공유하기", share, true),
+                    btn("이미지 저장", save, !canShare),
+                    btn("인쇄", () => print(false)),
+                    summary.length > 1 && btn(`전체 인쇄 (${summary.length}장)`, () => print(true)))
+            )),
+        h("div", { id: "payslip-print" }, (slips || []).filter((x) => printAll || x.id === curId).map((x) => h("img", { key: x.id, src: x.url, alt: "" })))
+    ), document.body);
+}
+
 // ---------------- 급여 정산 화면 ----------------
 function StatCard({ label, value, sub, tone }) {
     return h("div", { className: "rounded-2xl p-4", style: { background: "#fff", border: `1px solid ${LINE}` } },
@@ -316,11 +462,12 @@ function PayrollView({ session }) {
     const [error, setError] = useState("");
     const [openId, setOpenId] = useState(null);
     const [busy, setBusy] = useState(false);
+    const [slipFor, setSlipFor] = useState(null); // 급여명세서 창: null이면 닫힘, { id }면 그 조교부터 보여줌
     const load = async () => {
         setError(""); setData(null);
         try { setData(await fetchPayroll(ym)); } catch (e) { console.error(e); setError(e.message || "불러오지 못했어요"); }
     };
-    useEffect(() => { load(); setOpenId(null); }, [ym.y, ym.m]);
+    useEffect(() => { load(); setOpenId(null); setSlipFor(null); }, [ym.y, ym.m]);
 
     const summary = data ? data.summary : [];
     const days = data ? data.days : [];
@@ -352,6 +499,7 @@ function PayrollView({ session }) {
     );
     const actions = h("div", { className: "flex gap-2 flex-wrap" },
         h("button", { disabled: !summary.length, onClick: () => downloadPayrollExcel(ym, summary, days), className: "px-4 py-2 rounded-lg text-sm font-bold", style: { background: "#fff", border: `1px solid ${LINE}`, color: INK, opacity: summary.length ? 1 : 0.5 } }, "⬇ 엑셀 내려받기"),
+        h("button", { disabled: !summary.length, onClick: () => setSlipFor({ id: null }), className: "px-4 py-2 rounded-lg text-sm font-bold", style: { background: "#fff", border: `1px solid ${NAVY}`, color: NAVY, opacity: summary.length ? 1 : 0.5 } }, "급여명세서"),
         h("button", { disabled: !summary.length || busy, onClick: confirm, className: "px-4 py-2 rounded-lg text-sm font-bold", style: { background: NAVY, color: "#fff", opacity: !summary.length || busy ? 0.5 : 1 } }, busy ? "저장 중..." : confirmedAll ? "다시 확정" : "정산 확정")
     );
 
@@ -408,6 +556,7 @@ function PayrollView({ session }) {
                                     )))
                                 ))
                             ),
+                            h("button", { onClick: () => setSlipFor({ id: s.assistant_id }), className: "mt-2 px-4 py-2 rounded-lg text-sm font-bold", style: { background: NAVY, color: "#fff" } }, `${s.name} 급여명세서`),
                             h("div", { style: { fontSize: 11.5, color: SUBINK, marginTop: 6 } }, "출퇴근 기록 수정은 업무보드 스태프룸의 출퇴근 기록에서 할 수 있어요. 수정하면 이 화면에 바로 반영됩니다.")
                         ));
                         return [row, detail];
@@ -436,7 +585,14 @@ function PayrollView({ session }) {
                 h("div", { style: { fontSize: 12, color: SUBINK, marginTop: 2 } }, "조교 출퇴근 기록으로 자동 계산 · 원장님·실장님만 볼 수 있어요")),
             monthNav),
         h("div", { className: "flex justify-end mb-3" }, actions),
-        body
+        body,
+        slipFor && summary.length > 0 && h(PayslipModal, {
+            ym, summary, days, initialId: slipFor.id, onClose: () => setSlipFor(null),
+            warning: [
+                !confirmedAll ? "아직 정산을 확정하지 않은 달이에요." : changedAfter.length ? "확정한 뒤 출퇴근 기록이 바뀌었어요. 명세서는 현재 기록 기준입니다." : "",
+                issues.length ? `확인이 필요한 기록이 ${issues.length}건 있어요.` : "",
+            ].filter(Boolean).join(" "),
+        })
     );
 }
 
