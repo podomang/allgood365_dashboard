@@ -1690,7 +1690,14 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
     // "특강" 탭에는 category가 없는(일반) 강좌만, "내신대비" 탭에는 category==='examprep' 강좌만 표시한다.
     const leaves = useStudentLeaves();
     const statusEvents = useStatusEvents();
-    const clinicSmsFor = useClinicSms(session === "clinic", selectedDate, isDirector);
+    const clinicSmsFor = useClinicSms(session !== "diagnostic", selectedDate, isDirector);
+    // 정규·클리닉·보강 줄의 문자 기준. 보강은 예정시간을 입력한 학생만 버튼이 나온다.
+    const rowSmsArgs = (s) => ({
+        studentId: s.id, name: s.name, session: session,
+        kind: session === "clinic" ? "클리닉" : session === "extra" ? "보강" : "정규수업",
+        time: session === "clinic" ? s.clinicTime : session === "extra" ? ((extraMeta[s.id] && extraMeta[s.id].time) || "") : s.regularTime,
+        status: current[s.id]?.status, closed: showClosureBanner,
+    });
     const activeCourses = useMemo(() => (studentCourses || []).filter((c) => {
         if (c.category === "examprep") return false;
         if (leaveOnDate(leaves, c.studentId, selectedDate)) return false;
@@ -2479,7 +2486,7 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
         listBody = React.createElement(
             "div",
             { className: "rounded-2xl overflow-hidden", style: { background: "#fff", border: `1px solid ${LINE}` } },
-            (() => { const vis = hideChecked ? roster.filter((s) => !current[s.id]?.status) : roster; return vis.length === 0 ? [allCheckedLine(roster.length)] : vis; })().map((s, idx, arr) => s && s.id ? React.createElement(AttendanceRow, { key: s.id, s: s, clinicSms: clinicSmsFor(s, current[s.id]?.status, showClosureBanner), isLast: idx === arr.length - 1, session: session, current: current, extraMeta: extraMeta, noteMeta: noteMetaForStudent(s.id), saveNote: saveNoteForStudent, saveComment: saveAssistantComment, toggleNoteDone: toggleNoteDone, setStatus: setStatus, saveReason: saveReason, saveCheckedAt: saveCheckedAt, saveScheduleChange: saveScheduleChange, saveExtraTime: saveExtraTime, removeFromExtra: removeFromExtra, isDirector: isDirector, newbieInfo: newbieInfoFor(s.id, session), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }) : React.createElement(React.Fragment, { key: "all-checked" }, s))
+            (() => { const vis = hideChecked ? roster.filter((s) => !current[s.id]?.status) : roster; return vis.length === 0 ? [allCheckedLine(roster.length)] : vis; })().map((s, idx, arr) => s && s.id ? React.createElement(AttendanceRow, { key: s.id, s: s, clinicSms: clinicSmsFor(rowSmsArgs(s)), isLast: idx === arr.length - 1, session: session, current: current, extraMeta: extraMeta, noteMeta: noteMetaForStudent(s.id), saveNote: saveNoteForStudent, saveComment: saveAssistantComment, toggleNoteDone: toggleNoteDone, setStatus: setStatus, saveReason: saveReason, saveCheckedAt: saveCheckedAt, saveScheduleChange: saveScheduleChange, saveExtraTime: saveExtraTime, removeFromExtra: removeFromExtra, isDirector: isDirector, newbieInfo: newbieInfoFor(s.id, session), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }) : React.createElement(React.Fragment, { key: "all-checked" }, s))
         );
     } else {
         listBody = React.createElement(
@@ -2503,7 +2510,7 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
                         )
                     ),
                     !collapsed && hideChecked && visList.length === 0 && allCheckedLine(g.list.length),
-                    !collapsed && visList.map((s, idx) => React.createElement(AttendanceRow, { key: s.id, s: s, clinicSms: clinicSmsFor(s, current[s.id]?.status, showClosureBanner), isLast: idx === visList.length - 1, session: session, current: current, extraMeta: extraMeta, noteMeta: noteMetaForStudent(s.id), saveNote: saveNoteForStudent, saveComment: saveAssistantComment, toggleNoteDone: toggleNoteDone, setStatus: setStatus, saveReason: saveReason, saveCheckedAt: saveCheckedAt, saveScheduleChange: saveScheduleChange, saveExtraTime: saveExtraTime, removeFromExtra: removeFromExtra, isDirector: isDirector, newbieInfo: newbieInfoFor(s.id, session), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }))
+                    !collapsed && visList.map((s, idx) => React.createElement(AttendanceRow, { key: s.id, s: s, clinicSms: clinicSmsFor(rowSmsArgs(s)), isLast: idx === visList.length - 1, session: session, current: current, extraMeta: extraMeta, noteMeta: noteMetaForStudent(s.id), saveNote: saveNoteForStudent, saveComment: saveAssistantComment, toggleNoteDone: toggleNoteDone, setStatus: setStatus, saveReason: saveReason, saveCheckedAt: saveCheckedAt, saveScheduleChange: saveScheduleChange, saveExtraTime: saveExtraTime, removeFromExtra: removeFromExtra, isDirector: isDirector, newbieInfo: newbieInfoFor(s.id, session), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }))
                 );
             })
         );
@@ -2541,7 +2548,7 @@ function Attendance({ students, selectedDate, setSelectedDate, authorEmail, attS
         const examTabBar = isExamPrep && isDirector && !examSwitch && React.createElement("div", { className: "flex items-center gap-2 mb-3 flex-wrap" },
             examSwitchButton("+ 명단 추가", "examprep"),
             examPrepActiveCourseList.length > 0 && examManageToggle(examPrepActiveCourseList.length));
-        const renderCourseRows = (list) => list.map((c, idx) => React.createElement(CourseAttendanceRow, { key: c.id, c: c, isLast: idx === list.length - 1, current: courseAttendance, noteMeta: courseNotes[c.courseId] || emptyNoteMeta(), saveNote: saveCourseNote, saveComment: saveCourseAssistantComment, toggleNoteDone: toggleCourseNoteDone, setStatus: setCourseStatus, saveReason: saveCourseReason, saveCheckedAt: saveCourseCheckedAt, saveScheduleChange: saveCourseScheduleChange, isDirector: isDirector, newbieInfo: newbieInfoFor(c.studentId, "course"), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }));
+        const renderCourseRows = (list) => list.map((c, idx) => React.createElement(CourseAttendanceRow, { key: c.id, c: c, smsInfo: clinicSmsFor({ studentId: c.studentId, name: c.name, session: `course:${c.courseId}`, kind: isExamPrep ? "내신대비 보강" : "특강", time: c.courseTime, status: courseAttendance[c.courseId]?.status, closed: showClosureBanner }), isLast: idx === list.length - 1, current: courseAttendance, noteMeta: courseNotes[c.courseId] || emptyNoteMeta(), saveNote: saveCourseNote, saveComment: saveCourseAssistantComment, toggleNoteDone: toggleCourseNoteDone, setStatus: setCourseStatus, saveReason: saveCourseReason, saveCheckedAt: saveCourseCheckedAt, saveScheduleChange: saveCourseScheduleChange, isDirector: isDirector, newbieInfo: newbieInfoFor(c.studentId, "course"), goToWorkLog: goToWorkLog ? (sid) => (isDirector ? goToWorkLog(sid, null, "view") : goToWorkLog(sid, selectedDate)) : null, locked: blockedByClockIn }));
         const visibleCourses = (list) => hideChecked ? list.filter((c) => !courseAttendance[c.courseId]?.status) : list;
         const renderVisible = (list) => {
             const vis = visibleCourses(list);
@@ -2848,8 +2855,8 @@ function ExtraTimeControl({ initialValue, onSave, locked }) {
         })
     );
 }
-// ---------- 클리닉 출석확인 문자 (원장 전용) ----------
-// 클리닉 시작 5분이 지나도 미체크인 학생 옆에 버튼을 띄우고, 누르면 이 휴대폰의 문자앱을 연다(무료).
+// ---------- 출석확인 문자 (정규·클리닉·보강·특강·내신대비) ----------
+// 수업 시작 5분이 지나도 미체크인 학생 옆에 버튼을 띄우고, 누르면 이 휴대폰의 문자앱을 연다(무료).
 // 앱은 실제 전송 여부를 알 수 없어서, 돌아온 뒤 "보냈어요"를 누른 것만 attn_clinic_sms_log에 남긴다.
 // 기록은 원장·조교 모두, PC에서도 볼 수 있다. 버튼은 원장 계정 + 휴대폰에서만.
 const CLINIC_SMS_DELAY_MIN = 5;
@@ -2862,15 +2869,15 @@ function clinicTimeKor(hhmm) {
     const [h, m] = hhmm.split(":").map(Number);
     return `${h % 12 || 12}시${m ? ` ${m}분` : ""}`;
 }
-function clinicSmsHref(phone, name, start) {
-    const body = `[올곧수학] 안녕하세요 올곧수학입니다.\n\n${name} 학생 클리닉(${clinicTimeKor(start)}) 출석이 아직 확인되지 않아 연락드립니다.\n확인 부탁드립니다.`;
+function clinicSmsHref(phone, name, start, kind) {
+    const body = `[올곧수학] 안녕하세요 올곧수학입니다.\n\n${name} 학생 ${kind}(${clinicTimeKor(start)}) 출석이 아직 확인되지 않아 연락드립니다.\n확인 부탁드립니다.`;
     const isIOS = /iPhone|iPod/.test(navigator.userAgent);
     return `sms:${String(phone).replace(/[^0-9+]/g, "")}${isIOS ? "&" : "?"}body=${encodeURIComponent(body)}`;
 }
 function useClinicSms(enabled, date, isDirector) {
     const [phones, setPhones] = useState({});
     const [log, setLog] = useState({});
-    const [pending, setPendingState] = useState(loadClinicSmsPending); // { "날짜|학생id": 버튼 누른 시각 }
+    const [pending, setPendingState] = useState(loadClinicSmsPending); // { "날짜|수업|학생id": 버튼 누른 시각 }
     const [, setTick] = useState(0);
     const canSend = enabled && isDirector && IS_SMS_PHONE;
     const setPending = (key, value) => setPendingState((prev) => {
@@ -2890,9 +2897,9 @@ function useClinicSms(enabled, date, isDirector) {
             if (alive) setPhones(Object.fromEntries(data.map((r) => [r.id, r.parent_phone || ""])));
         };
         const loadLog = async () => {
-            const { data, error } = await supabaseClient.from("attn_clinic_sms_log").select("student_id,opened_at").eq("attn_date", date);
+            const { data, error } = await supabaseClient.from("attn_clinic_sms_log").select("student_id,session,opened_at").eq("attn_date", date);
             if (error) return console.error(error);
-            if (alive) setLog(Object.fromEntries(data.map((r) => [r.student_id, r.opened_at])));
+            if (alive) setLog(Object.fromEntries(data.map((r) => [`${r.session}|${r.student_id}`, r.opened_at])));
         };
         loadPhones();
         loadLog();
@@ -2907,17 +2914,19 @@ function useClinicSms(enabled, date, isDirector) {
         return () => { alive = false; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); supabaseClient.removeChannel(channel); };
     }, [enabled, date, canSend]);
     // 이 학생 줄에 표시할 것: 보낸 기록 / 확인 질문 / 문자 버튼. 아무것도 없으면 null.
-    const infoFor = (s, status, closed) => {
+    // session: "regular" | "clinic" | "extra" | "course:<강좌id>" - 같은 날 수업이 여러 개면 따로 기록한다.
+    const infoFor = ({ studentId, name, session, kind, time, status, closed }) => {
         if (!enabled) return null;
-        const key = `${date}|${s.id}`;
-        const sentAt = log[s.id] || null;
+        const logKey = `${session}|${studentId}`;
+        const key = `${date}|${logKey}`;
+        const sentAt = log[logKey] || null;
         const pendingAt = canSend ? pending[key] || null : null;
         let href = null;
-        const start = parseStartTime(s.clinicTime);
-        if (canSend && !status && !closed && date === todayStr() && start && phones[s.id]) {
+        const start = parseStartTime(time);
+        if (canSend && !status && !closed && date === todayStr() && start && phones[studentId]) {
             const now = new Date();
             const nowHHMM = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-            if (minutesDiffHHMM(nowHHMM, start) >= CLINIC_SMS_DELAY_MIN) href = clinicSmsHref(phones[s.id], s.name, start);
+            if (minutesDiffHHMM(nowHHMM, start) >= CLINIC_SMS_DELAY_MIN) href = clinicSmsHref(phones[studentId], name, start.padStart(5, "0"), kind);
         }
         if (!sentAt && !pendingAt && !href) return null;
         return {
@@ -2925,9 +2934,9 @@ function useClinicSms(enabled, date, isDirector) {
             onOpen: () => setPending(key, new Date().toISOString()),
             onNotSent: () => setPending(key, null),
             onSent: async () => {
-                const { error } = await supabaseClient.from("attn_clinic_sms_log").upsert({ attn_date: date, student_id: s.id, opened_at: pendingAt }, { onConflict: "attn_date,student_id" });
+                const { error } = await supabaseClient.from("attn_clinic_sms_log").upsert({ attn_date: date, student_id: studentId, session: session, opened_at: pendingAt }, { onConflict: "attn_date,student_id,session" });
                 if (error) { console.error(error); alert("기록을 저장하지 못했어요. 다시 눌러 주세요."); return; }
-                setLog((prev) => ({ ...prev, [s.id]: pendingAt }));
+                setLog((prev) => ({ ...prev, [logKey]: pendingAt }));
                 setPending(key, null);
             },
         };
@@ -3087,7 +3096,7 @@ function AttendanceRow({ s, isLast, session, current, extraMeta, noteMeta, saveN
 // 특강(추가강좌) 출석체크 행 - 클리닉 AttendanceRow와 동일한 구성으로 맞춤(2026-07-24 후속):
 // 출석/지각/조퇴/결석/일정변경 체크하고, 지각·조퇴·결석이면 사유를, 일정변경이면 목표 날짜/시간을,
 // 그리고 클리닉과 동일한 "수업계획" 메모(완료 체크 포함)를 남길 수 있음.
-function CourseAttendanceRow({ c, isLast, current, noteMeta, saveNote, saveComment, toggleNoteDone, setStatus, saveReason, saveCheckedAt, saveScheduleChange, isDirector, goToWorkLog, locked, newbieInfo }) {
+function CourseAttendanceRow({ c, isLast, current, noteMeta, saveNote, saveComment, toggleNoteDone, setStatus, saveReason, saveCheckedAt, saveScheduleChange, isDirector, goToWorkLog, locked, newbieInfo, smsInfo }) {
     const st = current[c.courseId]?.status;
     const reason = current[c.courseId]?.reason || "";
     const targetDate = current[c.courseId]?.targetDate || "";
@@ -3128,6 +3137,7 @@ function CourseAttendanceRow({ c, isLast, current, noteMeta, saveNote, saveComme
                 title: locked ? "출근 기록 후 체크할 수 있어요" : (stt === "일정변경" && !isDirector ? "일정변경은 원장님만 수정할 수 있어요" : undefined),
             })))
         ),
+        smsInfo && React.createElement(ClinicSmsLine, { info: smsInfo }),
         (st === "출석" || st === "지각" || st === "조퇴") && React.createElement(CheckedAtBlock, { status: st, checkedAt: checkedAt, scheduledStart: scheduledStart, onSave: (hhmm) => saveCheckedAt(c.courseId, hhmm), locked: locked }),
         st === "일정변경" && React.createElement(ScheduleChangeBlock, { targetDate: targetDate, targetTime: targetTime, note: reason, onSave: (td, tt, note) => saveScheduleChange(c.courseId, c.studentId, td, tt, note), isDirector: isDirector }),
         st && st !== "출석" && st !== "일정변경" && React.createElement(ReasonBlock, { status: st, initialValue: reason, onSave: (val) => saveReason(c.courseId, val), locked: locked }),
