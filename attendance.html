@@ -3253,7 +3253,21 @@ function studentReportStatTds(row) {
         React.createElement("td", { key: "s5", style: { ...reportTdStyle, fontWeight: 800, color: NAVY } }, row.rate === null || row.rate === undefined ? "-" : `${row.rate}%`),
     ];
 }
+// 월별출석부용: 기간 안의 확인문자 발송 기록. { 날짜: { "수업|학생id": 보낸 시각 } }
+async function fetchClinicSmsRange(startDate, endDate) {
+    const { data, error } = await supabaseClient.from("attn_clinic_sms_log").select("attn_date,student_id,session,opened_at").gte("attn_date", startDate).lte("attn_date", endDate);
+    if (error) throw error;
+    const byDate = {};
+    data.forEach((r) => { (byDate[r.attn_date] = byDate[r.attn_date] || {})[`${r.session}|${r.student_id}`] = r.opened_at; });
+    return byDate;
+}
 function reportCellMark(c) {
+    const mark = reportStatusCellMark(c);
+    if (!c || !c.sms) return mark;
+    return React.createElement("div", { title: `${checkedAtHHMM(c.sms)} 확인문자 보냄`, style: { lineHeight: 1.15 } },
+        mark, React.createElement("div", { style: { fontSize: 9 } }, "📩"));
+}
+function reportStatusCellMark(c) {
     if (c && c.onLeave)
         return React.createElement("span", { style: { fontSize: 10, opacity: 0.7 }, title: "휴원" }, "💤");
     if (!c || !c.scheduled)
@@ -3339,6 +3353,7 @@ function ReportLegend() {
         STATUS_ORDER.map((s) => React.createElement("span", { key: s, className: "flex items-center gap-1" }, React.createElement("span", { style: { color: STATUS[s].color, fontWeight: 800 } }, REPORT_STATUS_MARK[s]), s)),
         React.createElement("span", { className: "flex items-center gap-1" }, React.createElement("span", { style: { color: "#c7cbd1", fontWeight: 800 } }, "·"), "미체크"),
         React.createElement("span", { className: "flex items-center gap-1" }, React.createElement("span", { style: { fontSize: 10 } }, "💤"), "휴원"),
+        React.createElement("span", { className: "flex items-center gap-1" }, React.createElement("span", { style: { fontSize: 10 } }, "📩"), "확인문자 보냄"),
         React.createElement("span", null, "(일정변경·휴원은 출석률 집계에서 제외됩니다)")
     );
 }
@@ -3352,6 +3367,7 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
     const [courseAttByDate, setCourseAttByDate] = useState({});
     const [courseCheckedAtByDate, setCourseCheckedAtByDate] = useState({});
     const [loading, setLoading] = useState(true);
+    const [smsByDate, setSmsByDate] = useState({});
     const [studentSort, setStudentSort] = useKeptState("reportSort", "rate");
     const [expandedStudentId, setExpandedStudentId] = useKeptState("reportStudent", null);
     // "학생별" 탭 전용 - 퇴원생 포함 토글(2026-08-25 추가). 정규수업/클리닉/보강/특강 그리드(다른
@@ -3392,6 +3408,13 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
             .finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
     }, [startDate, endDate]);
+    useEffect(() => {
+        let cancelled = false;
+        setSmsByDate({});
+        fetchClinicSmsRange(startDate, endDate).then((r) => { if (!cancelled) setSmsByDate(r); }).catch((e) => console.error(e));
+        return () => { cancelled = true; };
+    }, [startDate, endDate]);
+    const smsAt = (dateStr, session, studentId) => (smsByDate[dateStr] && smsByDate[dateStr][`${session}|${studentId}`]) || null;
     const historyByStudent = useMemo(() => {
         const map = {};
         history.forEach((h) => { (map[h.studentId] = map[h.studentId] || []).push(h); });
@@ -3417,10 +3440,10 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
             if (!(rs.days || []).includes(d.weekday))
                 return { scheduled: false };
             const st = attByDate[d.dateStr]?.regular?.[s.id] || "";
-            return leaveCell(s.id, d.dateStr, st) || { scheduled: true, status: st };
+            return leaveCell(s.id, d.dateStr, st) || { scheduled: true, status: st, sms: smsAt(d.dateStr, "regular", s.id) };
         });
         return { student: s, cells, time: s.regularTime || "" };
-    }).filter((row) => row.cells.some((c) => c.scheduled || c.onLeave)), [students, days, historyByStudent, attByDate, leaves, statusEvents]);
+    }).filter((row) => row.cells.some((c) => c.scheduled || c.onLeave)), [students, days, historyByStudent, attByDate, leaves, statusEvents, smsByDate]);
     const clinicRows = useMemo(() => (students || []).map((s) => {
         const cells = days.map((d) => {
             const rs = resolvedFor(s, d.dateStr);
@@ -3429,10 +3452,10 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
             if (examPrepActiveFor(s.id, d.dateStr))
                 return { scheduled: false };
             const st = attByDate[d.dateStr]?.clinic?.[s.id] || "";
-            return leaveCell(s.id, d.dateStr, st) || { scheduled: true, status: st };
+            return leaveCell(s.id, d.dateStr, st) || { scheduled: true, status: st, sms: smsAt(d.dateStr, "clinic", s.id) };
         });
         return { student: s, cells, time: s.clinicTime || "" };
-    }).filter((row) => row.cells.some((c) => c.scheduled || c.onLeave)), [students, days, historyByStudent, attByDate, studentCourses, leaves, statusEvents]);
+    }).filter((row) => row.cells.some((c) => c.scheduled || c.onLeave)), [students, days, historyByStudent, attByDate, studentCourses, leaves, statusEvents, smsByDate]);
     const extraRows = useMemo(() => {
         const ids = new Set();
         days.forEach((d) => { const m = extraByDate[d.dateStr]; if (m) Object.keys(m).forEach((sid) => ids.add(sid)); });
@@ -3441,12 +3464,12 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
                 const onRoster = !!(extraByDate[d.dateStr] && extraByDate[d.dateStr][s.id]);
                 if (!onRoster)
                     return { scheduled: false };
-                return { scheduled: true, status: attByDate[d.dateStr]?.extra?.[s.id] || "" };
+                return { scheduled: true, status: attByDate[d.dateStr]?.extra?.[s.id] || "", sms: smsAt(d.dateStr, "extra", s.id) };
             });
             const firstTime = days.map((d) => extraByDate[d.dateStr] && extraByDate[d.dateStr][s.id] && extraByDate[d.dateStr][s.id].time).find(Boolean) || "";
             return { student: s, cells, time: firstTime };
         });
-    }, [students, days, extraByDate, attByDate]);
+    }, [students, days, extraByDate, attByDate, smsByDate]);
     const courseGroups = useMemo(() => {
         const byName = {};
         (studentCourses || []).forEach((c) => {
@@ -3464,13 +3487,13 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
                     if (!match)
                         return { scheduled: false };
                     const st = courseAttByDate[d.dateStr]?.[match.id] || "";
-                    return leaveCell(student.id, d.dateStr, st) || { scheduled: true, status: st };
+                    return leaveCell(student.id, d.dateStr, st) || { scheduled: true, status: st, sms: courses.map((c) => smsAt(d.dateStr, `course:${c.id}`, student.id)).find(Boolean) || null };
                 });
                 return { student, cells, time: (courses[0] && courses[0].courseTime) || "" };
             }).filter((row) => row.cells.some((c) => c.scheduled || c.onLeave));
             return { courseName: name, rows };
         }).filter((g) => g.rows.length > 0);
-    }, [studentCourses, students, days, courseAttByDate, leaves, statusEvents]);
+    }, [studentCourses, students, days, courseAttByDate, leaves, statusEvents, smsByDate]);
     const studentRows = useMemo(() => {
         return (studentTabStudents || []).map((s) => {
             const detail = [];
@@ -3480,29 +3503,29 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
             // scheduledStart: 그 세션의 그날 정시("HH:MM"). 지각 건에 한해 checked_at과 비교해서
             // 몇 분 늦었는지 계산한다(2026-08-21 추가, 지각왕 관리용). 옛날 기록이나 checked_at이
             // 없는 지각(수동 입력 이전)은 scheduledStart/checkedAt 중 하나가 없어서 자연히 제외된다.
-            const addHit = (label, status, dateStr, weekday, checkedAt, scheduledStart) => {
-                if (!status) return; // 휴원 기간은 체크 기록이 없으므로 여기서 자연히 집계 제외됨
+            const addHit = (label, status, dateStr, weekday, checkedAt, scheduledStart, sms) => {
+                if (!status && !sms) return; // 휴원 기간은 체크 기록이 없으므로 여기서 자연히 집계 제외됨
                 let lateMinutes = null;
                 if (status === "지각" && checkedAt && scheduledStart) {
                     lateMinutes = Math.max(minutesDiffHHMM(checkedAtHHMM(checkedAt), scheduledStart), 1);
                     lateMinutesTotal += lateMinutes;
                 }
-                detail.push({ dateStr, weekday, label, status, checkedAt: checkedAt || null, lateMinutes });
+                detail.push({ dateStr, weekday, label, status, checkedAt: checkedAt || null, lateMinutes, sms: sms || null });
                 if (status !== "일정변경" && stats[status] !== undefined) { stats[status]++; total++; }
             };
             days.forEach((d) => {
                 const rs = resolvedFor(s, d.dateStr);
                 if ((rs.days || []).includes(d.weekday))
-                    addHit("정규수업", attByDate[d.dateStr]?.regular?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.regular?.[s.id], parseStartTime(effectiveRegularTimeFor(rs, d.weekday)));
+                    addHit("정규수업", attByDate[d.dateStr]?.regular?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.regular?.[s.id], parseStartTime(effectiveRegularTimeFor(rs, d.weekday)), smsAt(d.dateStr, "regular", s.id));
                 if (rs.clinic !== false && (rs.clinicDays || []).includes(d.weekday) && !examPrepActiveFor(s.id, d.dateStr))
-                    addHit("클리닉", attByDate[d.dateStr]?.clinic?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.clinic?.[s.id], parseStartTime(rs.clinicTime));
+                    addHit("클리닉", attByDate[d.dateStr]?.clinic?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.clinic?.[s.id], parseStartTime(rs.clinicTime), smsAt(d.dateStr, "clinic", s.id));
                 if (extraByDate[d.dateStr] && extraByDate[d.dateStr][s.id])
-                    addHit("보강", attByDate[d.dateStr]?.extra?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.extra?.[s.id], parseStartTime(extraByDate[d.dateStr][s.id].time));
+                    addHit("보강", attByDate[d.dateStr]?.extra?.[s.id] || "", d.dateStr, d.weekday, checkedAtByDate[d.dateStr]?.extra?.[s.id], parseStartTime(extraByDate[d.dateStr][s.id].time), smsAt(d.dateStr, "extra", s.id));
             });
             (studentCourses || []).filter((c) => c.studentId === s.id).forEach((c) => {
                 days.forEach((d) => {
                     if ((c.days || []).includes(d.weekday) && (!c.startDate || d.dateStr >= c.startDate) && (!c.endDate || d.dateStr <= c.endDate))
-                        addHit(`특강 · ${c.courseName}`, courseAttByDate[d.dateStr]?.[c.id] || "", d.dateStr, d.weekday, courseCheckedAtByDate[d.dateStr]?.[c.id], parseStartTime(c.courseTime));
+                        addHit(`특강 · ${c.courseName}`, courseAttByDate[d.dateStr]?.[c.id] || "", d.dateStr, d.weekday, courseCheckedAtByDate[d.dateStr]?.[c.id], parseStartTime(c.courseTime), smsAt(d.dateStr, `course:${c.id}`, s.id));
                 });
             });
             detail.sort((a, b) => a.dateStr < b.dateStr ? -1 : a.dateStr > b.dateStr ? 1 : 0);
@@ -3513,7 +3536,7 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
             const lateRate = attendedCount > 0 ? Math.round((stats.지각 / attendedCount) * 1000) / 10 : null;
             return { student: s, stats, rate, lateRate, lateMinutesTotal, detail };
         }).filter((row) => row.detail.length > 0);
-    }, [studentTabStudents, studentCourses, days, historyByStudent, attByDate, checkedAtByDate, extraByDate, courseAttByDate, courseCheckedAtByDate]);
+    }, [studentTabStudents, studentCourses, days, historyByStudent, attByDate, checkedAtByDate, extraByDate, courseAttByDate, courseCheckedAtByDate, smsByDate]);
     const sortedStudentRows = useMemo(() => {
         const list = studentRows.slice();
         if (studentSort === "name")
@@ -3651,7 +3674,8 @@ function MonthlyAttendanceReport({ students, studentCourses }) {
                                             { key: i, style: { display: "flex", gap: 8, fontSize: 11.5, padding: "2px 0", alignItems: "baseline", flexWrap: "wrap" } },
                                             React.createElement("span", { style: { color: SUBINK, minWidth: 70 } }, d.dateStr.slice(5), "(", d.weekday, ")"),
                                             React.createElement("span", { style: { minWidth: 110, color: SUBINK } }, d.label),
-                                            React.createElement("span", { style: { fontWeight: 700, color: STATUS[d.status] ? STATUS[d.status].color : INK } }, d.status),
+                                            React.createElement("span", { style: { fontWeight: 700, color: STATUS[d.status] ? STATUS[d.status].color : INK } }, d.status || "미체크"),
+                                            d.sms && React.createElement("span", { style: { fontSize: 10.5, fontWeight: 700, color: TEAL } }, "📩 ", checkedAtHHMM(d.sms), " 문자 보냄"),
                                             // 출석/지각/조퇴는 버튼을 누른 순간 자동 기록된 시각이 있으면 같이 보여준다(결석·일정변경은 시간 없음).
                                             d.checkedAt && React.createElement("span", { style: { fontSize: 10.5, color: SUBINK, fontVariantNumeric: "tabular-nums" } }, checkedAtHHMM(d.checkedAt)),
                                             // 지각 건이고 정시 대비 몇 분인지 계산 가능하면 같이 표시 - "총 며칠"만이 아니라
